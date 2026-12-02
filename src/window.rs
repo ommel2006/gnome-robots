@@ -68,6 +68,9 @@ mod imp {
             klass.install_action("win.wait", None, |obj, _, _| {
                 obj.imp().wait_cb();
             });
+            klass.install_action("win.pause", None, |obj, _, _| {
+                obj.imp().pause_cb();
+            });
         }
     }
 
@@ -97,6 +100,14 @@ mod imp {
                 .get()
                 .unwrap()
                 .player_command(PlayerCommand::Wait);
+        }
+
+        fn pause_cb(&self) {
+            self.game_area
+                .get()
+                .unwrap()
+                .player_command(PlayerCommand::Pause);
+            self.obj().focus_game();
         }
     }
 
@@ -153,6 +164,22 @@ mod imp {
                 .build();
             let button = gtk::Button::builder()
                 .action_name("win.wait")
+                .child(&label)
+                .hexpand(true)
+                .build();
+            size_group.add_widget(&button);
+            hbox.append(&button);
+        }
+
+        {
+            let label = gtk::Label::builder()
+                .label(gettext("_Pause / Resume"))
+                .use_underline(true)
+                .margin_top(15)
+                .margin_bottom(15)
+                .build();
+            let button = gtk::Button::builder()
+                .action_name("win.pause")
                 .child(&label)
                 .hexpand(true)
                 .build();
@@ -375,10 +402,17 @@ impl RobotsWindow {
             .safe_teleports_label
             .set_markup(&format!("<small>{}</small>", remaining_teleports_text));
 
-        let is_playing = game.state() != State::Complete && game.state() != State::Dead;
+        let is_playing = game.state() == State::Playing;
         self.enable_action("random-teleport", is_playing);
         self.enable_action("safe-teleport", is_playing && status.safe_teleports > 0);
         self.enable_action("wait", is_playing);
+        self.enable_action(
+            "pause",
+            matches!(
+                game.state(),
+                State::Playing | State::Waiting | State::Type2 | State::WaitingType2 | State::Paused
+            ),
+        );
     }
 
     fn enable_action(&self, action_name: &str, enabled: bool) {

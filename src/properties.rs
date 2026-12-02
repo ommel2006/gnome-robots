@@ -101,11 +101,15 @@ pub trait Properties {
     }
 
     fn move_safety(&self) -> MoveSafety {
-        match (self.safe_moves(), self.super_safe_moves()) {
-            (_, true) => MoveSafety::SuperSafe,
-            (true, false) => MoveSafety::Safe,
-            _ => MoveSafety::Unsafe,
-        }
+        move_safety(self.safe_moves(), self.super_safe_moves())
+    }
+}
+
+fn move_safety(safe_moves: bool, super_safe_moves: bool) -> MoveSafety {
+    match (safe_moves, super_safe_moves) {
+        (false, _) => MoveSafety::Unsafe,
+        (true, true) => MoveSafety::SuperSafe,
+        (true, false) => MoveSafety::Safe,
     }
 }
 
@@ -168,5 +172,18 @@ impl Properties for gio::Settings {
 
     fn reset_control_key(&self, k: &ControlKey) {
         self.reset(k.settings_key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_safe_moves_disables_move_safety() {
+        assert!(move_safety(false, false) == MoveSafety::Unsafe);
+        assert!(move_safety(false, true) == MoveSafety::Unsafe);
+        assert!(move_safety(true, false) == MoveSafety::Safe);
+        assert!(move_safety(true, true) == MoveSafety::SuperSafe);
     }
 }

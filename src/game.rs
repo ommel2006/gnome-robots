@@ -42,6 +42,7 @@ pub enum PlayerCommand {
     SafeTeleport,
     RandomTeleport,
     Wait,
+    Pause,
 }
 
 impl PlayerCommand {
@@ -86,8 +87,11 @@ pub const DEAD_DELAY: u32 = 30;
 pub const CHANGE_DELAY: u32 = 20;
 
 const ROBOT_STEP_EVERY_TICKS: u32 = 25;
-const ROBOT_MISDIRECTION_PROBABILITY: f64 = 0.08;
 const MAX_EXTRA_MOVES: u32 = 2;
+const INITIAL_HEAP_COUNT: usize = 3;
+const ROBOT_AMBUSH_EVERY_TICKS: u32 = 25;
+const ROBOT_AMBUSH_PROBABILITY: f64 = 0.25;
+const ROBOT_AMBUSH_DISTANCE: i32 = 6;
 
 pub struct Status {
     pub score: u32,
@@ -103,6 +107,7 @@ pub enum State {
     Dead,
     Type2,
     WaitingType2,
+    Paused,
 }
 
 #[derive(Clone, Copy)]
@@ -132,6 +137,7 @@ pub enum MoveSafety {
 
 pub struct Game {
     state: Cell<State>,
+    state_before_pause: Cell<Option<State>>,
     arena: RefCell<Arena>,
     config: RefCell<Rc<GameConfig>>,
     player: Cell<Position>,
@@ -145,6 +151,8 @@ pub struct Game {
 
     robot_tick_count: Cell<u32>,
     has_moved_for_first_time: Cell<bool>,
+    last_player_direction: Cell<(i32, i32)>,
+    ambush_tick_count: Cell<u32>,
 
     extra_moves: RefCell<HashMap<(u32, u32), u32>>,
 
@@ -155,6 +163,7 @@ impl Game {
     pub fn new(config: &Rc<GameConfig>, rand: impl rand::Rng + 'static) -> Self {
         Self {
             state: Cell::new(State::Playing),
+            state_before_pause: Cell::new(None),
             arena: RefCell::new(Arena::new(GAME_WIDTH, GAME_HEIGHT)),
             config: RefCell::new(config.clone()),
             player: Cell::new(Position { x: 0, y: 0 }),
@@ -168,6 +177,8 @@ impl Game {
 
             robot_tick_count: Cell::new(0),
             has_moved_for_first_time: Cell::new(false),
+            last_player_direction: Cell::new((0, 0)),
+            ambush_tick_count: Cell::new(0),
 
             extra_moves: RefCell::new(HashMap::new()),
 
@@ -264,6 +275,8 @@ impl Game {
 
         self.has_moved_for_first_time.set(false);
         self.extra_moves.borrow_mut().clear();
+        self.last_player_direction.set((0, 0));
+        self.ambush_tick_count.set(0);
 
         let config = self.config.borrow().clone();
 
@@ -305,6 +318,9 @@ impl Game {
                 .expect("No vacant positions");
             arena.set(p, robot);
         }
+
+        drop(arena);
+        self.place_initial_heaps();
     }
 
     fn update_arena(&self, change: ArenaChange) {
@@ -384,9 +400,18 @@ impl Game {
                     } else {
                         self.robot_tick_count.set(next);
                     }
+
+                    let ambush_next = self.ambush_tick_count.get() + 1;
+                    if ambush_next >= ROBOT_AMBUSH_EVERY_TICKS {
+                        self.ambush_tick_count.set(0);
+                        self.maybe_teleport_robot_ahead();
+                    } else {
+                        self.ambush_tick_count.set(ambush_next);
+                    }
                 }
 
             }
+            State::Paused => {}
         }
     }
 
@@ -406,8 +431,28 @@ impl Game {
 
         self.splat.set(None);
         self.generate_level();
+        self.state_before_pause.set(None);
 
         self.state.set(State::Playing);
+    }
+
+    fn place_initial_heaps(&self) {
+        let arena = self.arena.borrow();
+        let mut vacant_positions = Vec::new();
+        for x in 0..arena.width() {
+            for y in 0..arena.height() {
+                let position = Position { x, y };
+                if arena.get(position) == ObjectType::None {
+                    vacant_positions.push(position);
+                }
+            }
+        }
+
+        let mut rng = self.rand.borrow_mut();
+        for _ in 0..INITIAL_HEAP_COUNT.min(vacant_positions.len()) {
+            let index = rng.random_range(0..vacant_positions.len());
+            arena.set(vacant_positions.swap_remove(index), ObjectType::Heap);
+        }
     }
 
     /// Generates extra moves for type2 robots
@@ -512,29 +557,7 @@ impl Game {
                     let chase_dx = ((player.x as i32) - (position.x as i32)).signum();
                     let chase_dy = ((player.y as i32) - (position.y as i32)).signum();
 
-                    let mut rng = rand::rng();
-                    let (dx, dy) = if rng.random_bool(ROBOT_MISDIRECTION_PROBABILITY) {
-                        let mut options = vec![
-                            (-1, -1),
-                            (-1, 0),
-                            (-1, 1),
-                            (0, -1),
-                            (0, 1),
-                            (1, -1),
-                            (1, 0),
-                            (1, 1),
-                        ];
-                        options.retain(|(ox, oy)| (*ox, *oy) != (chase_dx, chase_dy));
-                        if options.is_empty() {
-                            (chase_dx, chase_dy)
-                        } else {
-                            options[rng.random_range(0..options.len())]
-                        }
-                    } else {
-                        (chase_dx, chase_dy)
-                    };
-
-                    let new_postions = position.move_by(dx, dy);
+                    let new_postions = position.move_by(chase_dx, chase_dy);
 
                     let destination = new_arena.get(new_postions);
                     if destination == ObjectType::Heap {
@@ -774,6 +797,10 @@ impl Game {
         self.splat.set(None);
         self.update_arena(change);
 
+        if dx != 0 || dy != 0 {
+            self.last_player_direction.set((dx, dy));
+        }
+
         true
     }
 
@@ -851,6 +878,44 @@ impl Game {
         cmd: PlayerCommand,
         safety: MoveSafety, /* = MoveSafety::UNSAFE */
     ) -> bool {
+        if matches!(cmd, PlayerCommand::Pause) {
+            match self.state.get() {
+                State::Paused => {
+                    if let Some(previous_state) = self.state_before_pause.take() {
+                        self.state.set(previous_state);
+                    }
+                    return true;
+                }
+                State::Playing | State::Waiting | State::Type2 | State::WaitingType2 => {
+                    self.state_before_pause.set(Some(self.state.get()));
+                    self.state.set(State::Paused);
+                    return true;
+                }
+                State::Complete | State::Dead => return false,
+            }
+        }
+
+        if matches!(cmd, PlayerCommand::SafeTeleport | PlayerCommand::RandomTeleport) {
+            if matches!(self.state.get(), State::Playing | State::Waiting) {
+                match cmd {
+                    PlayerCommand::SafeTeleport => {
+                        if self.safe_teleport() {
+                            self.move_robots();
+                        }
+                        return true;
+                    }
+                    PlayerCommand::RandomTeleport => {
+                        if self.random_teleport() {
+                            self.move_robots();
+                        }
+                        return true;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            return false;
+        }
+
         if self.state.get() != State::Playing {
             return false;
         }
@@ -890,6 +955,89 @@ impl Game {
                 self.state.set(State::Waiting);
                 true
             }
+            PlayerCommand::Pause => unreachable!(),
         }
+    }
+
+    fn maybe_teleport_robot_ahead(&self) {
+        let (direction_x, direction_y) = self.last_player_direction.get();
+        if direction_x == 0 && direction_y == 0 {
+            return;
+        }
+
+        let mut rng = self.rand.borrow_mut();
+        if !rng.random_bool(ROBOT_AMBUSH_PROBABILITY) {
+            return;
+        }
+
+        let arena = self.arena.borrow();
+        let mut robot_positions = Vec::new();
+        for x in 0..arena.width() {
+            for y in 0..arena.height() {
+                let position = Position { x, y };
+                match arena.get(position) {
+                    ObjectType::Robot1 => robot_positions.push(position),
+                    _ => {}
+                }
+            }
+        }
+
+        if robot_positions.is_empty() {
+            return;
+        }
+
+        let source_index = rng.random_range(0..robot_positions.len());
+        let source = robot_positions[source_index];
+
+        let player = self.player.get();
+        let target = player.move_by(
+            direction_x * ROBOT_AMBUSH_DISTANCE,
+            direction_y * ROBOT_AMBUSH_DISTANCE,
+        );
+
+        if !arena.are_coords_valid(target)
+            || (target.x == player.x && target.y == player.y)
+            || arena.get(target) != ObjectType::None
+        {
+            return;
+        }
+
+        arena.set(source, ObjectType::None);
+        arena.set(target, ObjectType::Robot1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game_config::GameConfigs;
+
+    #[test]
+    fn pause_freezes_game_and_restores_state() {
+        let configs = GameConfigs::new();
+        let game = Game::new(configs.best_match("classic_robots"), rand::rng());
+        game.has_moved_for_first_time.set(true);
+
+        assert!(game.player_command(PlayerCommand::Pause, MoveSafety::Unsafe));
+        assert!(game.state() == State::Paused);
+
+        game.tick();
+        assert_eq!(game.robot_tick_count.get(), 0);
+        assert!(!game.player_command(PlayerCommand::E, MoveSafety::Unsafe));
+
+        assert!(game.player_command(PlayerCommand::Pause, MoveSafety::Unsafe));
+        assert!(game.state() == State::Playing);
+    }
+
+    #[test]
+    fn teleport_works_after_pause_resume_from_waiting() {
+        let configs = GameConfigs::new();
+        let game = Game::new(configs.best_match("classic_robots"), rand::rng());
+        game.start_new_game();
+
+        assert!(game.player_command(PlayerCommand::Wait, MoveSafety::Unsafe));
+        assert!(game.player_command(PlayerCommand::Pause, MoveSafety::Unsafe));
+        assert!(game.player_command(PlayerCommand::Pause, MoveSafety::Unsafe));
+        assert!(game.player_command(PlayerCommand::RandomTeleport, MoveSafety::Unsafe));
     }
 }

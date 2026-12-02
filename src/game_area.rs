@@ -41,7 +41,7 @@ const ANIMATION_DELAY_MILLIS: u64 = 100;
 const ANIMATION_DELAY: Duration = Duration::from_millis(ANIMATION_DELAY_MILLIS);
 
 const PARTIAL_MIN_RADIUS: u32 = 1;
-const PARTIAL_MAX_RADIUS: u32 = 5;
+pub(crate) const PARTIAL_MAX_RADIUS: u32 = 5;
 const PARTIAL_RADIUS_CHANGE_TICKS: u32 = 50; // 50 ticks * 100ms = every 5 seconds
 
 mod imp {
@@ -456,8 +456,12 @@ impl GameArea {
         const CTRL: gdk::ModifierType = gdk::ModifierType::CONTROL_MASK;
 
         let command = match (state, key) {
-            (NO_MOD, gdk::Key::KP_0 | gdk::Key::KP_Insert) => Some(PlayerCommand::RandomTeleport),
-            (CTRL, gdk::Key::KP_0 | gdk::Key::KP_Insert) => Some(PlayerCommand::SafeTeleport),
+            (NO_MOD, gdk::Key::p | gdk::Key::P)
+            | (gdk::ModifierType::SHIFT_MASK, gdk::Key::p | gdk::Key::P) => {
+                Some(PlayerCommand::Pause)
+            }
+            (NO_MOD, gdk::Key::_0 | gdk::Key::KP_0 | gdk::Key::KP_Insert) => Some(PlayerCommand::RandomTeleport),
+            (CTRL, gdk::Key::_0 | gdk::Key::KP_0 | gdk::Key::KP_Insert) => Some(PlayerCommand::SafeTeleport),
             (NO_MOD, gdk::Key::KP_1 | gdk::Key::KP_End) => Some(PlayerCommand::SW),
             (NO_MOD, gdk::Key::KP_2 | gdk::Key::KP_Down) => Some(PlayerCommand::S),
             (NO_MOD, gdk::Key::KP_3 | gdk::Key::KP_Page_Down) => Some(PlayerCommand::SE),

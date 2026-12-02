@@ -166,8 +166,8 @@ fn nightmare() -> GameConfig {
         name: "nightmare",
         display_name: gettext("Nightmare"),
         robot_type1: RobotTypeConfig {
-            initial: 6,
-            increment: 2,
+            initial: 8,
+            increment: 4,
             maximum: 9999,
             score: 10,
             score_waiting: 10,
